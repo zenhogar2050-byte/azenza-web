@@ -2,7 +2,7 @@ import { useCountry } from "../CountryContext";
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useDynamicMeta } from "../hooks/useDynamicMeta";
 import { motion, AnimatePresence } from 'motion/react';
-import { PRODUCTS, GENERAL_FAQS } from '../constants';
+import { PRODUCTS, GENERAL_FAQS, getProductForCountry, CountryCode } from '../constants';
 import { useCart } from '../CartContext';
 import { getProductImage, getProductSupportImages } from "../utils/imageUtils";
 import { CheckCircle2, ShoppingCart, ArrowLeft, ArrowRight, Star, TrendingUp, Zap, ShieldCheck, ChevronDown, ChevronUp, Info, Play } from 'lucide-react';
@@ -181,12 +181,45 @@ const navigate = useNavigate();
   }, [id, product?.id]);
 
   const promoParam = searchParams.get('promo');
-
-
-
+  const seoProduct = getProductForCountry(product.id, country.id as CountryCode) || product;
+  const productKeywords = Array.isArray(seoProduct.keywords)
+    ? seoProduct.keywords
+    : (typeof seoProduct.keywords === 'string' ? seoProduct.keywords.split(',').map(s => s.trim()) : []);
 
   return (
     <div className="min-h-screen bg-white">
+      <SEOManager
+        currency={country.currency}
+        countryCode={country.id}
+        title={seoProduct.seoTitle || `${seoProduct.name} | AZENZA`}
+        description={seoProduct.seoDescription || seoProduct.shortDescription || seoProduct.description.slice(0, 150)}
+        canonicalUrl={country.id === 'CO' ? `/producto/${seoProduct.id}` : `/${country.id.toLowerCase()}/producto/${seoProduct.id}`}
+        ogImage={productImage}
+        type="product"
+        faqs={[...(seoProduct.seoFaqs || []), ...GENERAL_FAQS]}
+        keywords={[...productKeywords, ...(seoProduct.longTailKeywords || [])]}
+        productData={{
+          id: seoProduct.id,
+          masterId: seoProduct.masterId,
+          name: seoProduct.name,
+          description: seoProduct.description,
+          category: seoProduct.category,
+          googleCategory: seoProduct.googleCategory,
+          condition: seoProduct.condition,
+          basePrice: seoProduct.basePrice,
+          lowPrice: seoProduct.basePrice,
+          highPrice: seoProduct.promos?.length ? Math.max(...seoProduct.promos.map(p => p.price)) : seoProduct.basePrice,
+          offerCount: seoProduct.promos?.length || 1,
+          faqs: seoProduct.seoFaqs,
+          reviews: seoProduct.testimonials,
+          keywords: seoProduct.keywords,
+          longTailKeywords: seoProduct.longTailKeywords,
+          invima: seoProduct.invima,
+          image: productImage,
+          supportImages: productSupportImages
+        }}
+      />
+
       {/* Floating Page Navigation */}
       <button 
         onClick={handleGoBack}
@@ -656,8 +689,7 @@ const navigate = useNavigate();
                // Fake recent date based on index
                const fakeDaysAgo = (i * 3) + 2; 
 
-               const price = Number(product.promos ? product.promos[0].price : product.basePrice);
-  return (<div key={i} className="bg-white p-6 sm:p-8 rounded-3xl shadow-sm border border-stone-100 relative">
+               return (<div key={i} className="bg-white p-6 sm:p-8 rounded-3xl shadow-sm border border-stone-100 relative">
                   <div className="flex items-start justify-between mb-4">
                     <div className="flex items-center gap-3">
                       <div className="w-12 h-12 rounded-full overflow-hidden bg-stone-100 border-2 border-emerald-100 flex-shrink-0">

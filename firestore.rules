@@ -62,5 +62,58 @@ service cloud.firestore {
       // El Checkout necesita leer e incrementar el contador atómicamente
       allow read, write: if true;
     }
+
+    // -------------------------------------------------------------------------
+    // 4. REFERENCIAS DE CLICS EN WHATSAPP (whatsapp_leads)
+    // -------------------------------------------------------------------------
+    function isOptionalStringMax(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidWhatsappLead(data) {
+      return data.keys().hasAll(['ref_code', 'context_type', 'used', 'created_at']) &&
+             data.keys().hasOnly([
+               'ref_code', 'gclid', 'wbraid', 'gbraid',
+               'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
+               'context_type', 'context_name', 'page_path', 'country',
+               'used', 'ticket_number', 'created_at'
+             ]) &&
+             isValidId(data.ref_code) &&
+             data.ref_code.size() >= 3 &&
+             data.ref_code.size() <= 32 &&
+             data.context_type in ['product', 'combo', 'category', 'home', 'other'] &&
+             data.used is bool &&
+             isOptionalStringMax(data, 'gclid', 512) &&
+             isOptionalStringMax(data, 'wbraid', 512) &&
+             isOptionalStringMax(data, 'gbraid', 512) &&
+             isOptionalStringMax(data, 'utm_source', 200) &&
+             isOptionalStringMax(data, 'utm_medium', 200) &&
+             isOptionalStringMax(data, 'utm_campaign', 200) &&
+             isOptionalStringMax(data, 'utm_content', 200) &&
+             isOptionalStringMax(data, 'utm_term', 200) &&
+             isOptionalStringMax(data, 'context_name', 200) &&
+             isOptionalStringMax(data, 'page_path', 300) &&
+             isOptionalStringMax(data, 'country', 10) &&
+             isOptionalStringMax(data, 'ticket_number', 64);
+    }
+
+    match /whatsapp_leads/{refCode} {
+      allow create: if isValidId(refCode) &&
+                      isValidWhatsappLead(request.resource.data) &&
+                      request.resource.data.ref_code == refCode &&
+                      request.resource.data.used == false &&
+                      request.resource.data.created_at == request.time;
+
+      allow get: if isValidId(refCode);
+      allow list: if true;
+
+      allow update: if isValidId(refCode) &&
+                      isValidWhatsappLead(request.resource.data) &&
+                      request.resource.data.ref_code == resource.data.ref_code &&
+                      request.resource.data.created_at == resource.data.created_at &&
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used', 'ticket_number']);
+
+      allow delete: if false;
+    }
   }
 }

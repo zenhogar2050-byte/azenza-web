@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getFirestore, collection, addDoc, setDoc, serverTimestamp, query, orderBy, getDocs, doc, updateDoc, deleteDoc, limit, where, runTransaction, getDoc } from 'firebase/firestore';
+import { getFirestore, collection, addDoc, setDoc, serverTimestamp, query, orderBy, getDocs, doc, updateDoc, deleteDoc, limit, where, runTransaction, getDoc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -7,8 +7,67 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
 export const collections = {
   ORDERS: 'orders',
-  SETTINGS: 'settings'
+  SETTINGS: 'settings',
+  WHATSAPP_LEADS: 'whatsapp_leads'
 };
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: null,
+      email: null,
+      emailVerified: null,
+      isAnonymous: null,
+      tenantId: null,
+      providerInfo: []
+    },
+    operationType,
+    path
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+if (typeof window !== 'undefined') {
+  testConnection();
+}
 
 /**
  * Obtiene y aumenta el contador consecutivo de pedidos de forma atómica.
@@ -193,5 +252,162 @@ export async function updateOrderByTicketNumber(ticketNumber: string, updateData
   } catch (error) {
     console.error('Error updating by ticket number:', error);
     return false;
+  }
+}
+
+export type WhatsappContextType = 'product' | 'combo' | 'category' | 'home' | 'other';
+
+export interface WhatsappLeadRecord {
+  ref_code: string;
+  gclid?: string;
+  wbraid?: string;
+  gbraid?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  utm_content?: string;
+  utm_term?: string;
+  context_type: WhatsappContextType;
+  context_name?: string;
+  page_path?: string;
+  country?: string;
+  used: boolean;
+  ticket_number?: string;
+  created_at?: any;
+}
+
+export function normalizeWhatsappRefCode(rawInput: string): string {
+  const trimmed = (rawInput || '').trim().toUpperCase();
+  const refMatch = trimmed.match(/W-[A-Z0-9_-]{3,28}/);
+  if (refMatch) return refMatch[0];
+  return trimmed.replace(/^\(?REF:\s*/i, '').replace(/\)$/, '').trim();
+}
+
+const truncateSafe = (val: unknown, maxLen: number): string | undefined => {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, maxLen);
+};
+
+export async function saveWhatsappLeadRef(input: {
+  refCode: string;
+  gclid?: string;
+  wbraid?: string;
+  gbraid?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  utm_content?: string;
+  utm_term?: string;
+  contextType: WhatsappContextType;
+  contextName?: string;
+  pagePath?: string;
+  country?: string;
+}): Promise<boolean> {
+  const refCode = normalizeWhatsappRefCode(input.refCode);
+  if (!/^[a-zA-Z0-9_-]{3,32}$/.test(refCode)) {
+    return false;
+  }
+
+  const docPath = `${collections.WHATSAPP_LEADS}/${refCode}`;
+  try {
+    const payload: Record<string, any> = {
+      ref_code: refCode,
+      context_type: input.contextType || 'other',
+      used: false,
+      created_at: serverTimestamp()
+    };
+
+    const gclid = truncateSafe(input.gclid, 512);
+    const wbraid = truncateSafe(input.wbraid, 512);
+    const gbraid = truncateSafe(input.gbraid, 512);
+    const utmSource = truncateSafe(input.utm_source, 200);
+    const utmMedium = truncateSafe(input.utm_medium, 200);
+    const utmCampaign = truncateSafe(input.utm_campaign, 200);
+    const utmContent = truncateSafe(input.utm_content, 200);
+    const utmTerm = truncateSafe(input.utm_term, 200);
+    const contextName = truncateSafe(input.contextName, 200);
+    const pagePath = truncateSafe(input.pagePath, 300);
+    const country = truncateSafe(input.country, 10);
+
+    if (gclid) payload.gclid = gclid;
+    if (wbraid) payload.wbraid = wbraid;
+    if (gbraid) payload.gbraid = gbraid;
+    if (utmSource) payload.utm_source = utmSource;
+    if (utmMedium) payload.utm_medium = utmMedium;
+    if (utmCampaign) payload.utm_campaign = utmCampaign;
+    if (utmContent) payload.utm_content = utmContent;
+    if (utmTerm) payload.utm_term = utmTerm;
+    if (contextName) payload.context_name = contextName;
+    if (pagePath) payload.page_path = pagePath;
+    if (country) payload.country = country;
+
+    await setDoc(doc(db, collections.WHATSAPP_LEADS, refCode), payload);
+    return true;
+  } catch (error) {
+    try {
+      handleFirestoreError(error, OperationType.CREATE, docPath);
+    } catch {
+      return false;
+    }
+  }
+}
+
+export async function getWhatsappLeadByRef(rawCode: string): Promise<WhatsappLeadRecord | null> {
+  const refCode = normalizeWhatsappRefCode(rawCode);
+  if (!/^[a-zA-Z0-9_-]{3,32}$/.test(refCode)) {
+    return null;
+  }
+
+  const docPath = `${collections.WHATSAPP_LEADS}/${refCode}`;
+  try {
+    const snap = await getDoc(doc(db, collections.WHATSAPP_LEADS, refCode));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      ref_code: data.ref_code || snap.id,
+      gclid: data.gclid || '',
+      wbraid: data.wbraid || '',
+      gbraid: data.gbraid || '',
+      utm_source: data.utm_source || '',
+      utm_medium: data.utm_medium || '',
+      utm_campaign: data.utm_campaign || '',
+      utm_content: data.utm_content || '',
+      utm_term: data.utm_term || '',
+      context_type: data.context_type || 'other',
+      context_name: data.context_name || '',
+      page_path: data.page_path || '',
+      country: data.country || '',
+      used: Boolean(data.used),
+      ticket_number: data.ticket_number || '',
+      created_at: data.created_at && typeof data.created_at.toDate === 'function'
+        ? data.created_at.toDate().toISOString()
+        : undefined
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
+export async function markWhatsappLeadUsed(rawCode: string, ticketNumber: string): Promise<boolean> {
+  const refCode = normalizeWhatsappRefCode(rawCode);
+  if (!/^[a-zA-Z0-9_-]{3,32}$/.test(refCode)) {
+    return false;
+  }
+  const safeTicket = truncateSafe(ticketNumber, 64) || '';
+  const docPath = `${collections.WHATSAPP_LEADS}/${refCode}`;
+  try {
+    await updateDoc(doc(db, collections.WHATSAPP_LEADS, refCode), {
+      used: true,
+      ticket_number: safeTicket
+    });
+    return true;
+  } catch (error) {
+    try {
+      handleFirestoreError(error, OperationType.UPDATE, docPath);
+    } catch {
+      return false;
+    }
   }
 }

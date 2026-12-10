@@ -239,3 +239,32 @@ export const trackGoogleBeginCheckout = (value) => {
     console.error('❌ [GA4/GTM] Error tracking begin_checkout:', e);
   }
 };
+
+export const trackGoogleWhatsAppLead = ({ contextType = 'other', contextName = '', country = 'CO', refCode = '' } = {}) => {
+  if (typeof window === 'undefined') return;
+
+  window.dataLayer = window.dataLayer || [];
+  if (!window.gtag) {
+    window.gtag = function () {
+      window.dataLayer.push(arguments);
+    };
+  }
+  try {
+    const payload = {
+      event_category: 'Engagement',
+      event_label: contextName || contextType,
+      context_type: contextType,
+      context_name: contextName,
+      country,
+      whatsapp_ref: refCode || undefined,
+      transport_type: 'beacon'
+    };
+    window.gtag('event', 'whatsapp_lead_click', payload);
+    window.dataLayer.push({
+      event: 'whatsapp_lead_click',
+      ...payload
+    });
+  } catch (e) {
+    console.error('❌ [GA4/GTM] Error tracking WhatsApp lead click:', e);
+  }
+};

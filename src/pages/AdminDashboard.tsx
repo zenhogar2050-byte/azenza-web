@@ -59,7 +59,7 @@ import {
 } from 'lucide-react';
 import { formatCurrency, cn } from '../utils';
 import Image from '../components/Image';
-import { getOrdersFromFirebase, updateOrderStatusInFirebase, deleteOrderFromFirebase, clearAllOrdersFromFirebase, db, getCurrentCounterValue, updateCounterValue, getNextOrderTicket, saveOrderToFirebase } from '../lib/firebase';
+import { getOrdersFromFirebase, updateOrderStatusInFirebase, deleteOrderFromFirebase, clearAllOrdersFromFirebase, db, getCurrentCounterValue, updateCounterValue, getNextOrderTicket, saveOrderToFirebase, getWhatsappLeadByRef, markWhatsappLeadUsed, normalizeWhatsappRefCode, WhatsappLeadRecord } from '../lib/firebase';
 import InventoryManager from '../components/InventoryManager';
 import CountrySelector from '../components/CountrySelector';
 import { useInventory } from '../hooks/useInventory';
@@ -70,6 +70,14 @@ import * as XLSX from 'xlsx';
 interface Order {
   id: string;
   gclid?: string;
+  wbraid?: string;
+  gbraid?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  utm_content?: string;
+  utm_term?: string;
+  whatsapp_ref?: string;
   customer: {
     nombre?: string;
     apellido?: string;
@@ -85,6 +93,14 @@ interface Order {
     department?: string;
     departamento?: string;
     gclid?: string;
+    wbraid?: string;
+    gbraid?: string;
+    utm_source?: string;
+    utm_medium?: string;
+    utm_campaign?: string;
+    utm_content?: string;
+    utm_term?: string;
+    whatsapp_ref?: string;
   };
   cart?: {
     items: any[];
@@ -325,6 +341,62 @@ export default function AdminDashboard() {
   const { inventory } = useInventory();
   const [manualOrderItems, setManualOrderItems] = useState<any[]>([]);
   const [manualProductSearchTerm, setManualProductSearchTerm] = useState('');
+  const [manualWhatsappRef, setManualWhatsappRef] = useState('');
+  const [manualRefLookupStatus, setManualRefLookupStatus] = useState<'idle' | 'loading' | 'found' | 'not_found' | 'error'>('idle');
+  const [manualLeadInfo, setManualLeadInfo] = useState<WhatsappLeadRecord | null>(null);
+
+  const handleLookupWhatsappRef = async (rawCode?: string) => {
+    const codeToSearch = normalizeWhatsappRefCode(rawCode ?? manualWhatsappRef);
+    if (!codeToSearch) {
+      setManualRefLookupStatus('idle');
+      setManualLeadInfo(null);
+      return;
+    }
+
+    setManualWhatsappRef(codeToSearch);
+    setManualRefLookupStatus('loading');
+    try {
+      const lead = await getWhatsappLeadByRef(codeToSearch);
+      if (!lead) {
+        setManualLeadInfo(null);
+        setManualRefLookupStatus('not_found');
+        return;
+      }
+
+      setManualLeadInfo(lead);
+      setManualRefLookupStatus('found');
+      setSelectedOrder(prev => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          gclid: lead.gclid || prev.gclid || '',
+          wbraid: lead.wbraid || prev.wbraid || '',
+          gbraid: lead.gbraid || prev.gbraid || '',
+          utm_source: lead.utm_source || prev.utm_source || '',
+          utm_medium: lead.utm_medium || prev.utm_medium || '',
+          utm_campaign: lead.utm_campaign || prev.utm_campaign || '',
+          utm_content: lead.utm_content || prev.utm_content || '',
+          utm_term: lead.utm_term || prev.utm_term || '',
+          whatsapp_ref: lead.ref_code,
+          customer: {
+            ...prev.customer,
+            gclid: lead.gclid || prev.customer.gclid || '',
+            wbraid: lead.wbraid || prev.customer.wbraid || '',
+            gbraid: lead.gbraid || prev.customer.gbraid || '',
+            utm_source: lead.utm_source || prev.customer.utm_source || '',
+            utm_medium: lead.utm_medium || prev.customer.utm_medium || '',
+            utm_campaign: lead.utm_campaign || prev.customer.utm_campaign || '',
+            utm_content: lead.utm_content || prev.customer.utm_content || '',
+            utm_term: lead.utm_term || prev.customer.utm_term || '',
+            whatsapp_ref: lead.ref_code
+          }
+        };
+      });
+    } catch {
+      setManualLeadInfo(null);
+      setManualRefLookupStatus('error');
+    }
+  };
 
   // Helper para obtener el precio y promo correspondiente a una cantidad de unidades
   const getProductPromoInfo = (prod: any, quantity: number) => {
@@ -522,8 +594,15 @@ export default function AdminDashboard() {
   const openNewManualOrderModal = () => {
     setManualOrderItems([]);
     setManualProductSearchTerm('');
+    setManualWhatsappRef('');
+    setManualRefLookupStatus('idle');
+    setManualLeadInfo(null);
     setSelectedOrder({
       id: 'draft-new',
+      gclid: '',
+      wbraid: '',
+      gbraid: '',
+      whatsapp_ref: '',
       customer: {
         nombre: '',
         apellido: '',
@@ -537,7 +616,9 @@ export default function AdminDashboard() {
         direccion: '',
         address: '',
         department: '',
-        departamento: ''
+        departamento: '',
+        gclid: '',
+        whatsapp_ref: ''
       },
       cart: {
         items: [],
@@ -597,11 +678,27 @@ export default function AdminDashboard() {
       // 1. Obtener consecutivo
       const ticketNum = await getNextOrderTicket();
       const customerFullName = (nombreVal + (customer.apellido ? ' ' + customer.apellido : '')).trim();
+      const gclidVal = (selectedOrder.gclid || customer.gclid || '').trim();
+      const wbraidVal = (selectedOrder.wbraid || customer.wbraid || '').trim();
+      const gbraidVal = (selectedOrder.gbraid || customer.gbraid || '').trim();
+      const whatsappRefVal = normalizeWhatsappRefCode(selectedOrder.whatsapp_ref || customer.whatsapp_ref || manualWhatsappRef || '');
+      const attributionFields = {
+        ...(gclidVal ? { gclid: gclidVal } : {}),
+        ...(wbraidVal ? { wbraid: wbraidVal } : {}),
+        ...(gbraidVal ? { gbraid: gbraidVal } : {}),
+        ...(selectedOrder.utm_source || customer.utm_source ? { utm_source: selectedOrder.utm_source || customer.utm_source } : {}),
+        ...(selectedOrder.utm_medium || customer.utm_medium ? { utm_medium: selectedOrder.utm_medium || customer.utm_medium } : {}),
+        ...(selectedOrder.utm_campaign || customer.utm_campaign ? { utm_campaign: selectedOrder.utm_campaign || customer.utm_campaign } : {}),
+        ...(selectedOrder.utm_content || customer.utm_content ? { utm_content: selectedOrder.utm_content || customer.utm_content } : {}),
+        ...(selectedOrder.utm_term || customer.utm_term ? { utm_term: selectedOrder.utm_term || customer.utm_term } : {}),
+        ...(whatsappRefVal ? { whatsapp_ref: whatsappRefVal } : {})
+      };
 
       // 2. Sincronización con Google Sheets (Gateway Principal)
       const GATEWAY_URL = 'https://zenhogar-api.zenhogar2050.workers.dev';
       const sheetsPayload = {
         type: 'order',
+        ...attributionFields,
         customer: {
           fullName: customerFullName || "Cliente",
           email: (customer.email || '').trim() || "contacto@azenza.com.co",
@@ -610,6 +707,7 @@ export default function AdminDashboard() {
           address: direccionVal,
           city: ciudadVal,
           department: departamentoVal,
+          ...attributionFields
         },
         order_details: detailsVal,
         total: Math.round(Number(total) || 0),
@@ -728,6 +826,7 @@ export default function AdminDashboard() {
           city: ciudadVal,
           departamento: departamentoVal,
           department: departamentoVal,
+          ...attributionFields
         },
         cart: {
           items: manualOrderItems.length > 0 ? manualOrderItems.map(item => ({
@@ -758,12 +857,16 @@ export default function AdminDashboard() {
         ticket_number: ticketNum,
         status: status || 'pending',
         type: 'order',
-        mastershop_status: mastershopStatus
+        mastershop_status: mastershopStatus,
+        ...attributionFields
       };
 
       // 5. Guardar en Firebase
       const success = await saveOrderToFirebase(newOrderData);
       if (success) {
+        if (manualLeadInfo?.ref_code || whatsappRefVal) {
+          await markWhatsappLeadUsed(manualLeadInfo?.ref_code || whatsappRefVal, ticketNum);
+        }
         alert(`Pedido manual registrado exitosamente con ticket ${ticketNum}!`);
         setSelectedOrder(null);
         fetchOrders();
@@ -3579,6 +3682,106 @@ Si llevas el combo de ${prod1?.name} + ${prod2?.name} (${calcQuantity} unidades)
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-10">
                 {/* Left Column: Customer Form */}
                 <div className="space-y-6">
+                  <div className="bg-emerald-50/70 p-4 rounded-3xl border border-emerald-200/70 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[9px] font-black text-emerald-800 uppercase tracking-widest flex items-center gap-1.5">
+                        <Hash className="w-3 h-3" /> Referencia WhatsApp / GCLID (Google Ads)
+                      </label>
+                      {manualRefLookupStatus === 'found' && (
+                        <span className="text-[9px] font-black uppercase tracking-wider bg-emerald-600 text-white px-2 py-0.5 rounded-full">
+                          GCLID Vinculado
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={manualWhatsappRef}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setManualWhatsappRef(raw);
+                          if (/W-[A-Z0-9]{4,}/i.test(raw)) {
+                            void handleLookupWhatsappRef(raw);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleLookupWhatsappRef();
+                          }
+                        }}
+                        placeholder='Ej: W-7K9M2 o pega "(Ref: W-7K9M2)"'
+                        className="flex-1 px-3.5 py-2 bg-white border border-emerald-200 rounded-xl text-xs font-mono text-stone-800 outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleLookupWhatsappRef()}
+                        disabled={manualRefLookupStatus === 'loading' || !manualWhatsappRef.trim()}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-all"
+                      >
+                        {manualRefLookupStatus === 'loading' ? '...' : 'Buscar'}
+                      </button>
+                    </div>
+
+                    {manualRefLookupStatus === 'found' && manualLeadInfo && (
+                      <div className="bg-white/90 border border-emerald-200 rounded-2xl p-3 space-y-1 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-emerald-900">
+                            Origen: {manualLeadInfo.context_type === 'product' ? 'Producto' : manualLeadInfo.context_type === 'combo' ? 'Combo' : manualLeadInfo.context_type === 'category' ? 'Categoría' : 'Inicio'}
+                            {manualLeadInfo.context_name ? ` — ${manualLeadInfo.context_name}` : ''}
+                          </span>
+                          {manualLeadInfo.country && (
+                            <span className="text-[9px] font-black bg-stone-100 text-stone-600 px-1.5 py-0.5 rounded uppercase">
+                              {manualLeadInfo.country}
+                            </span>
+                          )}
+                        </div>
+                        {manualLeadInfo.gclid && (
+                          <p className="font-mono text-[10px] text-stone-600 truncate">
+                            GCLID: {manualLeadInfo.gclid}
+                          </p>
+                        )}
+                        {manualLeadInfo.used && (
+                          <p className="text-[10px] font-bold text-amber-700">
+                            Aviso: Esta referencia ya fue usada en el ticket {manualLeadInfo.ticket_number || 'anterior'}.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {manualRefLookupStatus === 'not_found' && (
+                      <p className="text-[10px] font-bold text-amber-700">
+                        No se encontró la referencia en Firebase. Verifica el código o pega el GCLID manualmente abajo.
+                      </p>
+                    )}
+
+                    {manualRefLookupStatus === 'error' && (
+                      <p className="text-[10px] font-bold text-red-600">
+                        Error consultando la referencia en Firebase.
+                      </p>
+                    )}
+
+                    <div>
+                      <label className="text-[9px] font-black text-stone-500 uppercase tracking-widest mb-1 block">
+                        GCLID (Auto-completado o manual)
+                      </label>
+                      <input
+                        type="text"
+                        value={selectedOrder.gclid || selectedOrder.customer.gclid || ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSelectedOrder({
+                            ...selectedOrder,
+                            gclid: val,
+                            customer: { ...selectedOrder.customer, gclid: val }
+                          });
+                        }}
+                        placeholder="Se llena automáticamente al buscar la referencia..."
+                        className="w-full px-3.5 py-1.5 bg-white border border-stone-200 rounded-xl text-[11px] font-mono text-stone-700 outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </div>
+
                   <h4 className="text-[10px] font-black text-stone-400 uppercase tracking-widest flex items-center gap-2">
                     <User className="w-3 h-3" /> Datos del Cliente
                   </h4>

@@ -22,6 +22,30 @@
       "properties": {
         "lastOrderNumber": { "type": "number" }
       }
+    },
+    "WhatsappLead": {
+      "title": "Lead WhatsApp",
+      "description": "Referencia corta que vincula clics de WhatsApp con GCLID y parámetros de atribución",
+      "type": "object",
+      "properties": {
+        "ref_code": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gclid": { "type": "string", "maxLength": 512 },
+        "wbraid": { "type": "string", "maxLength": 512 },
+        "gbraid": { "type": "string", "maxLength": 512 },
+        "utm_source": { "type": "string", "maxLength": 200 },
+        "utm_medium": { "type": "string", "maxLength": 200 },
+        "utm_campaign": { "type": "string", "maxLength": 200 },
+        "utm_content": { "type": "string", "maxLength": 200 },
+        "utm_term": { "type": "string", "maxLength": 200 },
+        "context_type": { "type": "string", "enum": ["product", "combo", "category", "home", "other"] },
+        "context_name": { "type": "string", "maxLength": 200 },
+        "page_path": { "type": "string", "maxLength": 300 },
+        "country": { "type": "string", "maxLength": 10 },
+        "used": { "type": "boolean" },
+        "ticket_number": { "type": "string", "maxLength": 64 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ref_code", "context_type", "used", "created_at"]
     }
   },
   "firestore": {
@@ -32,6 +56,10 @@
     "settings/counters": {
       "schema": "Setting",
       "description": "Documento único para contadores atómicos"
+    },
+    "whatsapp_leads/{refCode}": {
+      "schema": "WhatsappLead",
+      "description": "Referencias cortas para atar GCLID en clics de WhatsApp desde categoría, combo o producto"
     }
   }
 }

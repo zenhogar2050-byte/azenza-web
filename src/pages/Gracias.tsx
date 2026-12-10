@@ -64,7 +64,18 @@ export default function Gracias() {
 
   // Integración de Google Customer Reviews Opt-In
   useEffect(() => {
-    const emailToUse = orderData.email || 'contacto@azenza.com.co';
+    const rawEmail = (orderData.email || '').trim();
+    const hasRealCustomerEmail = Boolean(
+      rawEmail &&
+      rawEmail.includes('@') &&
+      rawEmail.toLowerCase() !== 'contacto@azenza.com.co'
+    );
+
+    if (!hasRealCustomerEmail) {
+      return;
+    }
+
+    const emailToUse = rawEmail;
     const orderIdToUse = ticketNumber || `PO-${Date.now()}`;
     const countryToUse = 'CO'; // Colombia (CO)
 
@@ -84,7 +95,7 @@ export default function Gracias() {
       if ((window as any).gapi) {
         (window as any).gapi.load('surveyoptin', () => {
           console.log('⚙️ GAPI surveyoptin cargado. Renderizando encuesta con:', {
-            merchant_id: 5781084661,
+            merchant_id: 5835106545,
             order_id: orderIdToUse,
             email: emailToUse,
             delivery_country: countryToUse,
@@ -94,7 +105,7 @@ export default function Gracias() {
           
           try {
             (window as any).gapi.surveyoptin.render({
-              "merchant_id": 5781084661,
+              "merchant_id": 5835106545,
               "order_id": orderIdToUse,
               "email": emailToUse,
               "delivery_country": countryToUse,

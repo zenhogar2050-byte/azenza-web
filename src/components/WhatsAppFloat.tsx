@@ -1,18 +1,53 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
-import { MessageCircle } from 'lucide-react';
 import { motion } from 'motion/react';
 import { PRODUCTS, PROMOTIONS, COMBO_OF_THE_MONTH, CATEGORIES, COUNTRY_CONFIGS } from '../constants';
 import { useCart } from '../CartContext';
+import { saveWhatsappLeadRef, WhatsappContextType } from '../lib/firebase';
+import { trackGoogleWhatsAppLead } from '../utils/pixel';
+
+const REF_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function generateShortRefCode(): string {
+  let code = 'W-';
+  for (let i = 0; i < 5; i++) {
+    code += REF_ALPHABET.charAt(Math.floor(Math.random() * REF_ALPHABET.length));
+  }
+  return code;
+}
+
+interface AttributionState {
+  gclid: string;
+  wbraid: string;
+  gbraid: string;
+  utm_source: string;
+  utm_medium: string;
+  utm_campaign: string;
+  utm_content: string;
+  utm_term: string;
+}
+
+const EMPTY_ATTRIBUTION: AttributionState = {
+  gclid: '',
+  wbraid: '',
+  gbraid: '',
+  utm_source: '',
+  utm_medium: '',
+  utm_campaign: '',
+  utm_content: '',
+  utm_term: ''
+};
 
 export default function WhatsAppFloat() {
-  const [isVisible, setIsVisible] = useState(true);
   const location = useLocation();
   const { country } = useCart();
+  const [attribution, setAttribution] = useState<AttributionState>(EMPTY_ATTRIBUTION);
+  const [refCode, setRefCode] = useState<string>('');
+  const savedRefsInMemory = useRef<Set<string>>(new Set());
 
   const countryName = COUNTRY_CONFIGS[country]?.name || country;
 
-  const cleanStr = (str: string) => 
+  const cleanStr = (str: string) =>
     str.toLowerCase()
        .normalize("NFD")
        .replace(/[\u0300-\u036f]/g, "")
@@ -20,19 +55,25 @@ export default function WhatsAppFloat() {
        .replace(/-+/g, '-')
        .replace(/^-+|-+$/g, '');
 
-  // Normalize pathname: remove trailing slashes
-  const normalizedPath = location.pathname.replace(/\/+$/, '').toLowerCase();
+  // Normalize pathname: remove trailing slashes and optional country prefix (/co, /ec, etc.)
+  const rawNormalizedPath = location.pathname.replace(/\/+$/, '').toLowerCase();
+  const normalizedPath = rawNormalizedPath.replace(/^\/(co|ec|pe|cl|cr|gt|hn|do|ve)(?=\/|$)/, '') || '';
 
   // Detect context from URL
   let productContext = '';
   let categoryContext = '';
-  
+  let contextType: WhatsappContextType = 'other';
+  let contextName = '';
+
   if (normalizedPath.startsWith('/producto/')) {
+    contextType = 'product';
     const rawId = normalizedPath.replace(/^\/producto\//, '').split('/')[0] || '';
     const targetClean = cleanStr(rawId);
     const product = PRODUCTS.find(p => cleanStr(p.id) === targetClean || p.masterId === rawId || cleanStr(p.name) === targetClean);
     productContext = product ? product.name : rawId.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    contextName = productContext;
   } else if (normalizedPath.startsWith('/combo/')) {
+    contextType = 'combo';
     const rawId = normalizedPath.replace(/^\/combo\//, '').split('/')[0] || '';
     const targetClean = cleanStr(rawId);
     const combo = PROMOTIONS.find(p => cleanStr(p.id) === targetClean || cleanStr(p.name) === targetClean) ||
@@ -47,23 +88,84 @@ export default function WhatsAppFloat() {
         })
         .filter(Boolean);
 
-      const componentsText = resolvedComponents.length > 0 
-        ? resolvedComponents.join(' + ') 
+      const componentsText = resolvedComponents.length > 0
+        ? resolvedComponents.join(' + ')
         : combo.components;
 
       productContext = `${combo.name}${componentsText ? ` (${componentsText})` : ''}`;
+      contextName = combo.name;
     } else {
       productContext = `Combo ${rawId.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}`;
+      contextName = productContext;
     }
   } else if (normalizedPath.startsWith('/categoria/')) {
+    contextType = 'category';
     const rawId = normalizedPath.replace(/^\/categoria\//, '').split('/')[0] || '';
     const targetClean = cleanStr(rawId);
     const category = CATEGORIES.find(c => cleanStr(c.id) === targetClean || cleanStr(c.name) === targetClean);
     categoryContext = category ? category.name : rawId.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    contextName = categoryContext;
+  } else if (normalizedPath === '' || normalizedPath === '/') {
+    contextType = 'home';
+    contextName = 'Inicio';
   }
 
-  const whatsappNumber = '573024102568'; 
-  
+  // Read GCLID/attribution client-side after mount/navigation and prepare short refCode
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const keys: (keyof AttributionState)[] = [
+        'gclid', 'wbraid', 'gbraid',
+        'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'
+      ];
+
+      const nextAttr: AttributionState = { ...EMPTY_ATTRIBUTION };
+      keys.forEach((key) => {
+        const fromUrl = params.get(key);
+        if (fromUrl) {
+          try {
+            localStorage.setItem(key, fromUrl);
+          } catch {
+            // ignore storage errors
+          }
+          nextAttr[key] = fromUrl;
+        } else {
+          try {
+            nextAttr[key] = localStorage.getItem(key) || '';
+          } catch {
+            nextAttr[key] = '';
+          }
+        }
+      });
+
+      setAttribution(nextAttr);
+
+      const clickId = nextAttr.gclid || nextAttr.wbraid || nextAttr.gbraid;
+      if (!clickId) {
+        setRefCode('');
+        return;
+      }
+
+      const sessionKey = `wa_ref_${normalizedPath || 'home'}_${clickId.slice(0, 24)}`;
+      let resolvedRef = '';
+      try {
+        resolvedRef = sessionStorage.getItem(sessionKey) || '';
+        if (!resolvedRef) {
+          resolvedRef = generateShortRefCode();
+          sessionStorage.setItem(sessionKey, resolvedRef);
+        }
+      } catch {
+        resolvedRef = generateShortRefCode();
+      }
+      setRefCode(resolvedRef);
+    } catch {
+      setRefCode('');
+    }
+  }, [normalizedPath, location.search]);
+
+  const whatsappNumber = '573024102568';
+
   let message = `Hola! Me encuentro en *${countryName}* y me gustaría recibir más información sobre los productos de Azenza.`;
   if (productContext) {
     message = `Hola! Me encuentro en *${countryName}* y me gustaría recibir más información sobre *${productContext}* y cómo pedirlo con pago contra entrega.`;
@@ -72,14 +174,63 @@ export default function WhatsAppFloat() {
   } else if (normalizedPath === '' || normalizedPath === '/') {
     message = `Hola! Me encuentro en *${countryName}* y me gustaría recibir más información sobre los productos y promociones de Azenza.`;
   }
-    
+
+  if (refCode) {
+    message += ` (Ref: ${refCode})`;
+  }
+
   const whatsappUrl = `https://api.whatsapp.com/send?phone=${whatsappNumber}&text=${encodeURIComponent(message)}`;
+
+  const handleWhatsAppClick = () => {
+    trackGoogleWhatsAppLead({
+      contextType,
+      contextName,
+      country,
+      refCode
+    });
+
+    if (!refCode) return;
+
+    const alreadySavedMemory = savedRefsInMemory.current.has(refCode);
+    let alreadySavedSession = false;
+    try {
+      alreadySavedSession = sessionStorage.getItem(`wa_saved_${refCode}`) === '1';
+    } catch {
+      alreadySavedSession = false;
+    }
+
+    if (alreadySavedMemory || alreadySavedSession) return;
+
+    savedRefsInMemory.current.add(refCode);
+    try {
+      sessionStorage.setItem(`wa_saved_${refCode}`, '1');
+    } catch {
+      // ignore storage errors
+    }
+
+    void saveWhatsappLeadRef({
+      refCode,
+      gclid: attribution.gclid,
+      wbraid: attribution.wbraid,
+      gbraid: attribution.gbraid,
+      utm_source: attribution.utm_source,
+      utm_medium: attribution.utm_medium,
+      utm_campaign: attribution.utm_campaign,
+      utm_content: attribution.utm_content,
+      utm_term: attribution.utm_term,
+      contextType,
+      contextName,
+      pagePath: location.pathname,
+      country
+    });
+  };
 
   return (
     <motion.a
       href={whatsappUrl}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={handleWhatsAppClick}
       initial={{ scale: 0, opacity: 0 }}
       animate={{ scale: 1, opacity: 1 }}
       whileHover={{ scale: 1.1 }}
@@ -87,8 +238,8 @@ export default function WhatsAppFloat() {
       className="fixed bottom-36 sm:bottom-6 right-4 sm:right-6 z-[101] bg-[#25D366] text-white p-4 rounded-full shadow-2xl flex items-center justify-center group"
       aria-label="Contactar por WhatsApp"
     >
-      <svg 
-        viewBox="0 0 24 24" 
+      <svg
+        viewBox="0 0 24 24"
         className="w-6 h-6 fill-current"
         xmlns="http://www.w3.org/2000/svg"
       >

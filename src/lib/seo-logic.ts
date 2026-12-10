@@ -13,7 +13,7 @@ export const generateSchemaGraph = (params: {
 }) => {
     const { type, title, description, canonicalUrl, ogImage, productData, faqs, currency = 'COP', countryCode = 'CO' } = params;
     
-    const path = canonicalUrl.replace(BASE_URL, "").replace(/\/$/, "");
+    const path = canonicalUrl.replace(/^https?:\/\/[^/]+/, "").replace(/\/$/, "");
     const fullUrl = `${BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
 
     const graph: any[] = [];
@@ -159,6 +159,9 @@ export const generateSchemaGraph = (params: {
 
         const cleanPrice = (val: any) => {
             if (!val) return 0;
+            if (typeof val === 'number') {
+                return Number.isInteger(val) ? val : Number(val.toFixed(2));
+            }
             const strVal = String(val).replace(/\./g, "").replace(/,/g, "").replace(/\u00a0/g, "").replace(/[^\d]/g, "");
             return Math.round(Number(strVal) || 0);
         };
